@@ -1,0 +1,87 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>التحكم</title>
+<style>
+body{margin:0;background:#101820;color:#fff;font:16px "Segoe UI",Tahoma,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:contain}
+#setup{position:fixed;inset:0;overflow:auto;padding:1rem;background:#101820;z-index:5}
+textarea{width:100%;height:4rem;direction:ltr;box-sizing:border-box}
+button,select{font:inherit;padding:.5rem .8rem;border-radius:.4rem;border:0}
+#bar{position:fixed;top:0;right:0;left:0;display:flex;gap:.4rem;padding:.3rem;align-items:center;z-index:2}
+#pad{position:fixed;inset:0;direction:ltr}
+.k{position:absolute;min-width:64px;height:64px;transform:translate(-50%,-50%);background:#ffffff30;color:#fff;border:2px solid #ffffffaa;border-radius:14px;font:bold 1.1rem sans-serif;touch-action:none}
+.k.down{background:#ffb300;color:#000}
+.edit .k{border-style:dashed;border-color:#ffb300}
+</style></head><body>
+<video id="v" autoplay muted playsinline></video>
+<div id="pad"></div>
+<div id="bar"><select id="add"><option value="">+ زرار</option></select><button id="edit">رتّب الزراير</button><button id="full">ملء الشاشة</button><span id="ping"></span></div>
+<div id="setup">
+<p>١. الصق الكود اللي صاحبك بعتهولك.</p><textarea id="offer"></textarea><button id="go">اعمل الرد</button>
+<p>٢. انسخ الرد وابعتهوله.</p><textarea id="answer" readonly></textarea><button id="copy">انسخ الرد</button>
+<p id="status"></p></div>
+<script>
+const ICE={iceServers:[{urls:'stun:stun.l.google.com:19302'}]};
+async function pack(d){
+  const s=new Blob([JSON.stringify(d)]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+  return btoa(String.fromCharCode(...new Uint8Array(await new Response(s).arrayBuffer())));
+}
+async function unpack(t){
+  const b=Uint8Array.from(atob(t.replace(/\s/g,'')),c=>c.charCodeAt(0));
+  const s=new Blob([b]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+  return JSON.parse(await new Response(s).text());
+}
+function gathered(pc){return new Promise(r=>{
+  if(pc.iceGatheringState==='complete')return r();
+  pc.addEventListener('icegatheringstatechange',()=>pc.iceGatheringState==='complete'&&r());
+  setTimeout(r,4000);
+});}
+
+const $=id=>document.getElementById(id);
+let pc,ch,editing=false,keys;
+const def=[{k:'W',x:16,y:58},{k:'A',x:7,y:78},{k:'S',x:16,y:78},{k:'D',x:25,y:78}];
+try{keys=JSON.parse(localStorage.keys)}catch(e){}
+keys=keys||def;
+const save=()=>{try{localStorage.keys=JSON.stringify(keys)}catch(e){}};
+const send=m=>ch&&ch.readyState==='open'&&ch.send(m);
+function draw(){
+  $('pad').innerHTML='';
+  keys.forEach((o,i)=>{
+    const b=document.createElement('button');b.className='k';b.textContent=o.k;
+    b.style.left=o.x+'%';b.style.top=o.y+'%';
+    let moved=false,held=false;
+    b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);held=true;moved=false;
+      if(!editing){b.classList.add('down');send('d:'+o.k);}};
+    b.onpointermove=e=>{if(editing&&held){moved=true;o.x=e.clientX/innerWidth*100;o.y=e.clientY/innerHeight*100;b.style.left=o.x+'%';b.style.top=o.y+'%';}};
+    b.onpointerup=b.onpointercancel=()=>{if(!held)return;held=false;
+      if(editing){if(!moved){keys.splice(i,1);draw();}save();}
+      else{b.classList.remove('down');send('u:'+o.k);}};
+    b.oncontextmenu=e=>e.preventDefault();
+    $('pad').append(b);
+  });
+}
+draw();
+[...'QWERTYUIOPASDFGHJKLZXCVBNM1234567890','SPACE','ENTER','SHIFT','CTRL','ESC','TAB','BACK','UP','DOWN','LEFT','RIGHT'].forEach(k=>$('add').add(new Option(k,k)));
+$('add').onchange=()=>{if($('add').value){keys.push({k:$('add').value,x:50,y:50});$('add').value='';draw();save();}};
+$('edit').onclick=()=>{editing=!editing;send('R');document.body.classList.toggle('edit',editing);
+  $('edit').textContent=editing?'خلصت (اسحب للتحريك، دوس للمسح)':'رتّب الزراير';};
+$('full').onclick=async()=>{await document.documentElement.requestFullscreen?.();screen.orientation?.lock?.('landscape').catch(()=>{});};
+document.onvisibilitychange=()=>document.hidden&&send('R');
+$('go').onclick=async()=>{
+  try{
+    pc=new RTCPeerConnection(ICE);
+    pc.ontrack=e=>{$('v').srcObject=e.streams[0];
+      try{e.receiver.jitterBufferTarget=0;}catch(x){}};
+    pc.ondatachannel=e=>{ch=e.channel;
+      ch.onopen=()=>{$('setup').hidden=true;};
+      ch.onmessage=m=>{$('ping').textContent=Math.round(performance.now()-m.data.slice(2))+' ms';};};
+    pc.onconnectionstatechange=()=>{if(['failed','disconnected'].includes(pc.connectionState)){$('ping').textContent='الاتصال اتقطع';}
+      if(pc.connectionState==='failed'){$('setup').hidden=false;$('status').textContent='الاتصال فشل. خدوا كود جديد أو جرّبوا شبكة تانية.';}};
+    await pc.setRemoteDescription(await unpack($('offer').value));
+    await pc.setLocalDescription(await pc.createAnswer());
+    await gathered(pc);
+    $('answer').value=await pack(pc.localDescription);
+  }catch(e){$('status').textContent='الكود مش مظبوط. انسخه كامل وجرّب تاني.';}
+};
+$('copy').onclick=()=>navigator.clipboard.writeText($('answer').value);
+setInterval(()=>send('p:'+performance.now()),2000);
+</script></body></html>
